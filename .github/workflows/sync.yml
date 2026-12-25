@@ -1,0 +1,46 @@
+name: Sync upstream rules
+on:
+  schedule:
+    - cron: "0 18 * * *"   # UTC 18:00 = 北京时间次日 02:00
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: sync-rules
+  cancel-in-progress: false
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch upstream (keep old file if a download fails)
+        run: |
+          mkdir -p rules
+          fail=0
+          fetch() {  # $1=url $2=dest $3=必须包含的字符串
+            tmp="$(mktemp)"
+            if curl -fsSL --retry 3 --connect-timeout 15 "$1" -o "$tmp" && [ -s "$tmp" ] && grep -q "$3" "$tmp"; then
+              mv "$tmp" "$2"; echo "OK   $2 ($(wc -l < "$2") lines)"
+            else
+              rm -f "$tmp"; echo "FAIL $1 (保留旧文件)"; fail=1
+            fi
+          }
+          base=https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/QuantumultX
+          for n in China GlobalMedia YouTube Netflix Disney OpenAI Telegram Apple Microsoft Google; do
+            fetch "$base/$n/$n.list" "rules/$n.list" ","
+          done
+          fetch https://raw.githubusercontent.com/fmz200/wool_scripts/main/QuantumultX/rewrite/rewrite.snippet rules/rewrite.snippet "hostname"
+          date -u +"updated %Y-%m-%d %H:%M UTC" > rules/updated.txt
+          echo "fail=$fail" >> "$GITHUB_ENV"
+      - name: Commit
+        run: |
+          git config user.name github-actions
+          git config user.email actions@github.com
+          git add rules
+          git diff --cached --quiet || git commit -m "sync upstream rules"
+          git push
+      - name: Report failures
+        if: env.fail == '1'
+        run: |
+          echo "::warning::有上游文件拉取失败，已保留旧版本，请看上一步日志"
+          exit 1
